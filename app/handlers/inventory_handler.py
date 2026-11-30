@@ -241,12 +241,18 @@ class InventoryHandler:
             }
         )
 
+        sort_by = getattr(intent, "sort_by", None)
+
+        descending = sort_by == "price_desc"
+
         def price_sort_key(unit):
             price = as_decimal(unit.price)
 
             return (
                 price is None,
-                price if price is not None else 0,
+                (
+                    -price if descending else price
+                ) if price is not None else 0,
             )
 
         price_sorted_matches = sorted(

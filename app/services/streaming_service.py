@@ -126,6 +126,11 @@ from app.services.project_selection_state import (
 from app.services.unit_selection_state import UnitSelectionState
 from app.services.shared_unit_resolver import *
 
+from app.services.inventory_sort_service import (
+    detect_price_sort,
+    is_sort_only_followup,
+)
+
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -1579,6 +1584,29 @@ async def _stream_chat_response_impl(
             user_id=user_id,
         )
 
+        # Preserve complete inventory context for backend-only reuse.
+        # Never pass this object directly to any LLM.
+        previous_inventory_backend_context = (
+            previous_inventory_context or {}
+        )
+
+        requested_price_sort = detect_price_sort(message)
+
+        sort_only_followup = is_sort_only_followup(message)
+
+        previous_search_intent = (
+            previous_inventory_backend_context.get("search_intent")
+            if previous_inventory_backend_context.get("operation")
+                == "unit_search"
+            else None
+        )
+
+        reuse_previous_inventory_search = (
+            sort_only_followup
+            and requested_price_sort is not None
+            and isinstance(previous_search_intent, dict)
+        )
+
         previous_authorized_units = resolve_authorized_units(
             previous_inventory_context,
             inventory_snapshot,
@@ -1843,6 +1871,80 @@ async def _stream_chat_response_impl(
                 await project_selection_state.clear(
                     user_id=user_id, session_id=str(session_id),
                 )
+        elif sort_only_followup:
+            if reuse_previous_inventory_search:
+
+                restored_intent = RoutingIntent.model_validate(
+                    previous_search_intent
+                )
+
+                restored_intent = restored_intent.model_copy(
+                    deep=True
+                )
+
+                restored_intent.intent = "inventory"
+                restored_intent.inventory_scope = "units"
+                restored_intent.inventory_operation = "unit_search"
+
+                restored_intent.original_query = message
+                restored_intent.expanded_query = message
+
+                restored_intent.project_reference_source = (
+                    "context"
+                    if restored_intent.project_name
+                    else "none"
+                )
+
+                restored_intent.explicit_project_reference = None
+
+                restored_intent.sort_by = requested_price_sort
+                restored_intent.price_selection = None
+
+                restored_intent.requires_clarification = False
+                restored_intent.missing_fields = []
+
+                routing_result = RoutingResult(
+                    language="en",
+                    intents=[restored_intent],
+                    requires_clarification=False,
+                )
+
+                logger.info(
+                    "INVENTORY_SORT_FOLLOWUP_RESTORED | "
+                    "session_id=%s | sort_by=%s",
+                    session_id,
+                    requested_price_sort,
+                )
+
+            else:
+
+                # No previous valid listing is available.
+                # Do not execute an unrestricted inventory search.
+                clarification_intent = RoutingIntent(
+                    intent="inventory",
+                    original_query=message,
+                    expanded_query=message,
+                    action="search",
+                    project_name=None,
+                    unit_number=None,
+                    bedrooms=None,
+                    currency=None,
+                    file_format=None,
+                    bank_account_types=[],
+                    marketing_assets=[],
+                    missing_fields=["previous_inventory_search"],
+                    requires_clarification=True,
+                    inventory_scope="units",
+                    inventory_operation="unit_search",
+                    sort_by=requested_price_sort,
+                )
+
+                routing_result = RoutingResult(
+                    language="en",
+                    intents=[clarification_intent],
+                    requires_clarification=True,
+                )
+
         else:
             routing_result = await router_service.classify(
                 message=routing_message,
@@ -4961,6 +5063,45 @@ async def _stream_chat_response_impl(
             if intent.inventory_operation != "unit_search":
                 continue
 
+            # Handle sorting-only requests without an extraction LLM.
+            if sort_only_followup:
+
+                if not reuse_previous_inventory_search:
+
+                    blocked_intents.add(index)
+
+                    intent.requires_clarification = True
+
+                    if "previous_inventory_search" not in intent.missing_fields:
+                        intent.missing_fields.append(
+                            "previous_inventory_search"
+                        )
+
+                    continue
+
+                restored_filters = (
+                    previous_inventory_backend_context.get(
+                        "search_filters"
+                    ) or {}
+                )
+
+                for field, value in restored_filters.items():
+                    if field in RoutingIntent.model_fields:
+                        setattr(intent, field, value)
+
+                intent.sort_by = requested_price_sort
+
+                intent.price_selection = None
+
+                logger.info(
+                    "INVENTORY_SORT_EXTRACTION_SKIPPED | "
+                    "session_id=%s | sort_by=%s",
+                    session_id,
+                    intent.sort_by,
+                )
+
+                continue
+
             try:
                 extracted = await inventory_extractor.extract(
                     message=intent.original_query or message,
@@ -5007,6 +5148,27 @@ async def _stream_chat_response_impl(
                         intent,
                         field,
                         getattr(extracted, field),
+                    )
+                
+                # Explicit price sorting takes priority over
+                # the LLM's interpretation of sorting.
+                explicit_price_sort = detect_price_sort(
+                    intent.original_query or message
+                )
+
+                if explicit_price_sort is not None:
+
+                    intent.sort_by = explicit_price_sort
+
+                    # Sorting means listing all matching units,
+                    # not selecting only the minimum/maximum.
+                    intent.price_selection = None
+
+                    logger.info(
+                        "INVENTORY_EXPLICIT_SORT_APPLIED | "
+                        "session_id=%s | sort_by=%s",
+                        session_id,
+                        intent.sort_by,
                     )
 
                 if (
@@ -5062,6 +5224,15 @@ async def _stream_chat_response_impl(
         for index, intent in enumerate(routing_result.intents):
 
             if index in blocked_intents:
+                if "previous_inventory_search" in intent.missing_fields:
+                    clarification_messages.append(
+                        "Please search for units first, and then "
+                        "I can sort them by price from highest "
+                        "to lowest or lowest to highest."
+                    )
+
+                    continue
+
                 if index in availability_denied:
                     clarification_messages.append(
                         "Download Availability is not available "
@@ -5391,6 +5562,18 @@ async def _stream_chat_response_impl(
             )
         )
 
+        price_sort_response_only = (
+            len(routing_result.intents) == 1
+            and routing_result.intents[0].intent == "inventory"
+            and routing_result.intents[0].inventory_operation
+                == "unit_search"
+            and (
+                sort_only_followup
+                or routing_result.intents[0].sort_by
+                in {"price_asc", "price_desc"}
+            )
+        )
+
         llm2_used = False
         real_llm_streaming = False
         streamed_answer = ""
@@ -5509,6 +5692,49 @@ async def _stream_chat_response_impl(
             response_text = " ".join(
                 handler_results[0].messages
             ).strip()
+            followup_chips = []
+            real_llm_streaming = False
+        
+        elif price_sort_response_only:
+
+            sort_intent = routing_result.intents[0]
+
+            has_listing = any(
+                block.get("card_type") == "inventory_listing"
+                for block in all_html_blocks
+            )
+
+            if clarification_messages:
+
+                response_text = " ".join(
+                    clarification_messages
+                ).strip()
+
+            elif has_listing:
+
+                direction = (
+                    "highest to lowest"
+                    if sort_intent.sort_by == "price_desc"
+                    else "lowest to highest"
+                )
+
+                response_text = (
+                    "Here are the matching units, sorted "
+                    f"by price from {direction}."
+                )
+
+            elif response_messages:
+
+                response_text = " ".join(
+                    response_messages
+                ).strip()
+
+            else:
+
+                response_text = (
+                    "No matching units were found."
+                )
+
             followup_chips = []
             real_llm_streaming = False
 

@@ -421,6 +421,59 @@ status: Available
 sort_by: price_desc
 price_selection: most_expensive
 
+## PRICE SORTING RULES
+
+For unit listing requests, sorting without an explicitly
+specified attribute always refers to unit price.
+
+Map the following expressions to sort_by="price_desc":
+
+- highest to lowest
+- high to low
+- descending
+- descending order
+- highest first
+- most expensive first
+- expensive to cheap
+
+Map the following expressions to sort_by="price_asc":
+
+- lowest to highest
+- low to high
+- ascending
+- ascending order
+- lowest first
+- cheapest first
+- cheap to expensive
+
+When the user requests sorting:
+
+- Preserve all explicitly requested search filters.
+- Do not treat sorting expressions as unresolved terms.
+- Set price_selection=null.
+- Do not select only the cheapest or most expensive unit.
+- Return the full matching listing in the requested order.
+
+When no sorting direction is explicitly requested:
+
+- Set sort_by=null.
+- The backend applies its default ascending price order.
+
+Distinguish sorting from extreme-price selection.
+
+Example:
+"Show me the most expensive unit in ASPIRZ"
+price_selection="most_expensive"
+
+Example:
+"Show me units in ASPIRZ from highest to lowest"
+sort_by="price_desc"
+price_selection=null
+
+Sorting must be performed by the backend.
+Never request individual unit records or actual unit
+prices to determine the sorting direction.
+
 ## Company-Wide Inventory Search
 
 "Danube" refers to the company or its portfolio when used in expressions such as:

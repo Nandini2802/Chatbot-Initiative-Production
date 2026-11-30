@@ -2,6 +2,8 @@ import re
 
 from app.services.project_name_service import normalize_project_name
 
+from app.schemas.inventory_filters import InventoryFilters
+
 
 def get_previous_inventory_context(response_payload: dict | None):
     if not isinstance(response_payload, dict):
@@ -29,6 +31,8 @@ def get_previous_inventory_context(response_payload: dict | None):
         "unit_ids": [str(uid) for uid in unit_ids if uid],
         "operation": context.get("operation"),
         "total_matches": context.get("total_matches", 0),
+        "search_filters": context.get("search_filters"),
+        "search_intent": context.get("search_intent"),
     }
 
 
@@ -89,9 +93,37 @@ def build_inventory_context(intent, handler_result, inventory_snapshot):
 
     return {
         "project_name": intent.project_name,
-        "unit_ids": [str(unit.unit_id) for unit in selected_units if unit.unit_id],
+        "unit_ids": [
+            str(unit.unit_id)
+            for unit in selected_units
+            if unit.unit_id
+        ],
         "operation": operation,
-        "total_matches": context.get("total_matches", len(selected_units)),
+        "total_matches": context.get(
+            "total_matches",
+            len(selected_units),
+        ),
+
+        # Store applied search filters for backend reuse.
+        "search_filters": (
+            intent.model_dump(
+                mode="json",
+                include=(
+                    set(InventoryFilters.model_fields)
+                    - {"unresolved_terms"}
+                ),
+            )
+            if operation == "unit_search"
+            else None
+        ),
+
+        # Preserve the validated search intent.
+        # This is backend-only session context.
+        "search_intent": (
+            intent.model_dump(mode="json")
+            if operation == "unit_search"
+            else None
+        ),
     }
 
 def resolve_unit_from_previous_context(
