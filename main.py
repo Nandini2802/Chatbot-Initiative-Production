@@ -53,7 +53,9 @@ async def lifespan(app: FastAPI):
     
     try:
         # Step 1: Load centralized application secrets
-        secrets = await load_application_secrets()
+        secrets = await load_application_secrets(
+            feature_fields=set()
+        )
 
         logger.info(
             "STARTUP_CHECK | service=keyvault | status=healthy"

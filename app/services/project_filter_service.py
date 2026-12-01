@@ -504,6 +504,18 @@ def matches_condition(
         condition.value
     )
 
+    if field == "Payment_Plan_Mob__c":
+        actual_text = re.sub(
+            r"[-‐‑‒–—−]+", " ", actual_text
+        )
+
+        expected_text = re.sub(
+            r"[-‐‑‒–—−]+", " ", expected_text
+        )
+
+        actual_text = normalize_text(actual_text)
+        expected_text = normalize_text(expected_text)
+
     if not expected_text:
         return False
 

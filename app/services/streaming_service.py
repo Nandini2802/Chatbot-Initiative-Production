@@ -28,7 +28,14 @@ from app.handlers.dispatcher import IntentDispatcher
 from app.persistence.redis_store import RedisCacheKeys
 from app.retrieval.salesforce_client import SalesforceClient
 from app.retrieval.inventory_connector import InventoryConnector
-from app.services.inventory_catalog_service import InventoryCatalogService
+from app.services.inventory_catalog_service import (
+    InventoryCatalogService,
+    InventoryCatalogs,
+)
+from app.schemas.retrieval import InventorySnapshot
+from app.services.routing_catalog_cache_service import (
+    RoutingCatalogCacheService,
+)
 from app.services.inventory_token_provider import get_inventory_token_service
 from app.retrieval.project_name import resolve_project_name
 from app.services.inventory_conversation_service import *
@@ -369,27 +376,13 @@ async def load_previous_inventory_context(
             user_id=user_id,
         )
 
+
 async def emit_global_project_reply(
     *, clients, session_id, user_id, correlation_id,
     message, reply, started_at, intent_name="project_selection",
 ):
     """Use the same persisted SSE contract as the regular chat."""
-    await persist_completed_chat(
-        clients=clients,
-        session_id=session_id,
-        user_id=user_id,
-        user_message=message,
-        assistant_message=reply,
-        intents=[intent_name],
-        latency_ms=int((time.perf_counter() - started_at) * 1000),
-        response_payload={
-            "version": 1,
-            "html_blocks": [],
-            "files": [],
-            "followups": [],
-            "inventory_context": None,
-        },
-    )
+
     response = ChatResponse(
         response=reply,
         session_id=session_id,
@@ -403,7 +396,29 @@ async def emit_global_project_reply(
             },
         },
     )
+
+    # Stream response before PostgreSQL persistence.
     yield format_sse("token", {"text": reply})
+
+    await persist_completed_chat(
+        clients=clients,
+        session_id=session_id,
+        user_id=user_id,
+        user_message=message,
+        assistant_message=reply,
+        intents=[intent_name],
+        latency_ms=int(
+            (time.perf_counter() - started_at) * 1000
+        ),
+        response_payload={
+            "version": 1,
+            "html_blocks": [],
+            "files": [],
+            "followups": [],
+            "inventory_context": None,
+        },
+    )
+
     yield format_sse("followups", {"chips": []})
     yield format_sse("final", response.model_dump(mode="json"))
     yield format_sse("done", {"status": "completed"})
@@ -947,25 +962,163 @@ async def _stream_chat_response_impl(
             redis_client=clients.redis,
         )
 
-        secrets = await load_application_secrets()
+        # secrets = await load_application_secrets()
 
-        inventory_client = SalesforceClient(
-            secrets=secrets
-        )
-        inventory_connector = InventoryConnector(
-            salesforce_client=inventory_client
-        )
+        # inventory_client = SalesforceClient(
+        #     secrets=secrets
+        # )
+        # inventory_connector = InventoryConnector(
+        #     salesforce_client=inventory_client
+        # )
 
-        inventory_token_service = get_inventory_token_service(secrets=secrets)
+        # inventory_token_service = get_inventory_token_service(secrets=secrets)
 
-        inventory_token = await inventory_token_service.get_token()
+        # inventory_token = await inventory_token_service.get_token()
 
-        inventory_snapshot = (
-            await inventory_connector.fetch_inventory(
-                token=inventory_token,
-                user_id=user_id,
+        # inventory_snapshot = (
+        #     await inventory_connector.fetch_inventory(
+        #         token=inventory_token,
+        #         user_id=user_id,
+        #     )
+        # )
+
+        routing_catalog_cache = (
+            RoutingCatalogCacheService(
+                clients.redis
             )
         )
+
+        inventory_snapshot = InventorySnapshot()
+        inventory_client = None
+        inventory_token = None
+        inventory_loaded = False
+
+        async def ensure_inventory_loaded():
+            nonlocal inventory_snapshot
+            nonlocal inventory_client
+            nonlocal inventory_token
+            nonlocal inventory_loaded
+
+            if inventory_loaded:
+                return inventory_snapshot
+
+            fetch_started = time.perf_counter()
+
+            feature_fields = {
+                "inventory_client_id",
+                "inventory_client_secret",
+            }
+
+            if settings.environment == "local":
+                feature_fields.add(
+                    "inventory_test_cookie"
+                )
+
+            secrets = await load_application_secrets(
+                feature_fields=feature_fields
+            )
+
+            inventory_client = SalesforceClient(
+                secrets=secrets
+            )
+
+            inventory_connector = InventoryConnector(
+                salesforce_client=inventory_client
+            )
+
+            inventory_token_service = (
+                get_inventory_token_service(
+                    secrets=secrets
+                )
+            )
+
+            inventory_token = (
+                await inventory_token_service.get_token()
+            )
+
+            snapshot = (
+                await inventory_connector.fetch_inventory(
+                    token=inventory_token,
+                    user_id=user_id,
+                )
+            )
+
+            # Assign only after a successful fetch.
+            inventory_snapshot = snapshot
+            inventory_loaded = True
+
+            logger.info(
+                "INVENTORY_LOADED_ON_DEMAND | "
+                "latency_ms=%.2f",
+                (
+                    time.perf_counter() - fetch_started
+                ) * 1000,
+            )
+
+            return inventory_snapshot
+
+        # -----------------------------------------
+        # INVENTORY ROUTING CATALOG FROM REDIS
+        # -----------------------------------------
+
+        routing_catalog = (
+            await routing_catalog_cache.get(
+                user_id=user_id,
+                role=role,
+                employee_type=employee_type,
+                access_token=access_token,
+            )
+        )
+
+        if routing_catalog is None:
+
+            # First request, cache expiry, or cache failure.
+            # Build catalog from authorized live inventory.
+            await ensure_inventory_loaded()
+
+            routing_catalog = (
+                await routing_catalog_cache.save(
+                    user_id=user_id,
+                    role=role,
+                    employee_type=employee_type,
+                    access_token=access_token,
+                    snapshot=inventory_snapshot,
+                )
+            )
+
+        inventory_catalogs = InventoryCatalogs(
+            active_projects=(
+                routing_catalog["active_projects"]
+            ),
+            unit_projects=(
+                routing_catalog["unit_projects"]
+            ),
+        )
+
+        active_project_names = (
+            routing_catalog["active_project_names"]
+        )
+
+        # Restore original tuple-based project-code map.
+        project_codes = {
+            code: tuple(names)
+            for code, names in (
+                routing_catalog["project_codes"].items()
+            )
+        }
+
+        logger.info(
+            "ROUTING_CATALOG_READY | "
+            "active=%s | unit_projects=%s | "
+            "live_inventory_loaded=%s",
+            len(inventory_catalogs.active_projects),
+            len(inventory_catalogs.unit_projects),
+            inventory_loaded,
+        )
+
+
+
+
 
         shared_unit_state = UnitSelectionState(
             clients.redis
@@ -1013,6 +1166,15 @@ async def _stream_chat_response_impl(
                     yield event
 
                 return
+
+            if normalized_reply not in {
+                "cancel",
+                "cancel selection",
+                "stop",
+                "never mind",
+                "nevermind",
+            }:
+                await ensure_inventory_loaded()
 
             allowed_ids = set(
                 pending_unit_choice.get(
@@ -1176,16 +1338,14 @@ async def _stream_chat_response_impl(
                 )
 
         # Short project codes (GRZ, DMZ, ...) from this user's units.
-        project_codes = build_project_code_map(
-            getattr(inventory_snapshot, "units", None) or [],
-            project_names=[
-                project.project_name
-                for project in (
-                    getattr(inventory_snapshot, "projects", None) or []
-                )
-                if getattr(project, "project_name", None)
-            ],
-        )
+
+        if (
+            action is not None
+            and action.type == "bank_account_selection"
+        ):
+            await ensure_inventory_loaded()
+
+            bank_service = BankDetailsService()
 
 
         if (
@@ -1347,6 +1507,16 @@ async def _stream_chat_response_impl(
                 (time.perf_counter() - started_at) * 1000
             )
 
+            # 5.1. Stream response text immediately.
+            yield format_sse(
+                "token",
+                {
+                    "text": response_text
+                },
+            )
+
+            # 6. Stream response using existing SSE format.
+
             await persist_completed_chat(
                 clients=clients,
                 session_id=session_id,
@@ -1356,15 +1526,6 @@ async def _stream_chat_response_impl(
                 intents=["bank_details"],
                 latency_ms=latency_ms,
                 response_payload=response_payload,
-            )
-
-            # 6. Stream response using existing SSE format.
-
-            yield format_sse(
-                "token",
-                {
-                    "text": response_text
-                },
             )
 
             for block in html_blocks:
@@ -1399,6 +1560,8 @@ async def _stream_chat_response_impl(
         # PAYMENT PLAN FOLLOW-UP: exact selection bypasses LLM routing.
         # Reuse the existing handler, HTML renderer, persistence, and SSE format.
         if selected_payment_plan_record is not None:
+
+            await ensure_inventory_loaded()
 
             payment_handler = PaymentPlanHandler(
                 snapshot=inventory_snapshot,
@@ -1469,6 +1632,12 @@ async def _stream_chat_response_impl(
                     },
                 },
             )
+            yield format_sse(
+                "token",
+                {"text": selection_text},
+            )
+
+            # Persist the conversation.
             await persist_completed_chat(
                 clients=clients,
                 session_id=session_id,
@@ -1476,10 +1645,13 @@ async def _stream_chat_response_impl(
                 user_message=message,
                 assistant_message=selection_text,
                 intents=["inventory"],
-                latency_ms=int((time.perf_counter() - started_at) * 1000),
+                latency_ms=int(
+                    (time.perf_counter() - started_at) * 1000
+                ),
                 response_payload=selection_payload,
             )
 
+            # Clear pending state only after successful persistence.
             if selection_succeeded:
                 await clear_pending_payment_selection(
                     redis_client=clients.redis,
@@ -1487,7 +1659,8 @@ async def _stream_chat_response_impl(
                     session_id=str(session_id),
                 )
 
-            yield format_sse("token", {"text": selection_text})
+
+
             for block in selection_html:
                 yield format_sse("html_block", block)            
             yield format_sse("followups", {"chips": []})
@@ -1535,6 +1708,12 @@ async def _stream_chat_response_impl(
                 },
             )
 
+            yield format_sse(
+                "token",
+                {"text": clarification_text},
+            )
+
+            # Persist clarification before completion.
             await persist_completed_chat(
                 clients=clients,
                 session_id=session_id,
@@ -1548,10 +1727,7 @@ async def _stream_chat_response_impl(
                 response_payload=clarification_payload,
             )
 
-            yield format_sse(
-                "token",
-                {"text": clarification_text},
-            )
+
             yield format_sse(
                 "followups",
                 {"chips": []},
@@ -1583,6 +1759,9 @@ async def _stream_chat_response_impl(
             session_id=session_id,
             user_id=user_id,
         )
+
+        if previous_inventory_context:
+            await ensure_inventory_loaded()
 
         # Preserve complete inventory context for backend-only reuse.
         # Never pass this object directly to any LLM.
@@ -1627,19 +1806,6 @@ async def _stream_chat_response_impl(
             else None
         )
 
-
-        active_project_names = list(
-            dict.fromkeys(
-                project.project_name
-                for project in inventory_snapshot.projects
-                if project.project_name
-            )
-        )
-
-
-        inventory_catalogs = InventoryCatalogService.build(
-            inventory_snapshot
-        )
 
         available_projects = (
             await project_catalog_service.get_project_names()
@@ -1964,6 +2130,40 @@ async def _stream_chat_response_impl(
                 ),
             )
         
+        NO_LIVE_INVENTORY_INTENTS = {
+            "marketing",
+            "excel_walkthrough",
+            "greeting",
+            "thanks",
+            "goodbye",
+            "acknowledgement",
+            "about_assistant",
+            "out_of_scope",
+        }
+
+        needs_live_inventory = any(
+            intent.intent not in NO_LIVE_INVENTORY_INTENTS
+            for intent in routing_result.intents
+        )
+
+        if pending_so:
+            needs_live_inventory = True
+
+        if needs_live_inventory:
+
+            await ensure_inventory_loaded()
+
+        else:
+
+            logger.info(
+                "INVENTORY_API_SKIPPED | intents=%s",
+                [
+                    intent.intent
+                    for intent in routing_result.intents
+                ],
+            )
+
+        
         print("\n========== ROUTER LLM OUTPUT ==========")
         print("USER MESSAGE:", message)
 
@@ -2137,6 +2337,9 @@ async def _stream_chat_response_impl(
             "never mind",
             "nevermind",
         }
+
+        if pending_comparison and not cancel_comparison:
+            await ensure_inventory_loaded()
 
         def make_comparison_intent(unit_names, *, incomplete):
             return RoutingIntent(
@@ -4907,6 +5110,11 @@ async def _stream_chat_response_impl(
                 "inventory_context": None,
             }
 
+            yield format_sse(
+                "token",
+                {"text": general_response_text},
+            )
+
             await persist_completed_chat(
                 clients=clients,
                 session_id=session_id,
@@ -4918,11 +5126,6 @@ async def _stream_chat_response_impl(
                     (time.perf_counter() - started_at) * 1000
                 ),
                 response_payload=response_payload,
-            )
-
-            yield format_sse(
-                "token",
-                {"text": general_response_text},
             )
 
             yield format_sse(
@@ -5359,7 +5562,7 @@ async def _stream_chat_response_impl(
                     clarification_messages.append(
                         ambiguous_project_clarifications.get(
                             index,
-                            "Could you please provide a little more detail about your project"
+                            "Could you please provide a little more detail about your project "
                             "so I can help you with the right information?",
                         )
                     )
@@ -6186,6 +6389,16 @@ async def _stream_chat_response_impl(
                 }
             }
 
+        # 8. STREAM GENERATED RESPONSE TEXT
+
+        if not real_llm_streaming and response_text.strip():
+            yield format_sse(
+                "token",
+                {"text": response_text},
+            )
+
+        # Persist the completed conversation before sending
+        # HTML blocks, followups, final and done events.
         saved_records = await persist_completed_chat(
             clients=clients,
             session_id=session_id,
@@ -6199,16 +6412,6 @@ async def _stream_chat_response_impl(
         )
 
 
-        # 8. STREAM GENERATED RESPONSE TEXT
-
-        if not real_llm_streaming and response_text.strip():
-            for word in response_text.split(" "):
-                yield format_sse(
-                    "token",
-                    {"text": word + " "},
-                )
-
-                await asyncio.sleep(0.02)
 
         # 9. STREAM HTML BLOCKS
 

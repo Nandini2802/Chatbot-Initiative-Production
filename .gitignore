@@ -21,3 +21,5 @@ venv/
 *.log
 logs/
 *.log
+# Load test output
+load_test/results/

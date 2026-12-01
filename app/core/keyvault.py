@@ -1,26 +1,12 @@
-
-"""
-Azure Key Vault and application secret management.
-
-Local environment:
-    Load credentials from .env using get_local_secrets().
-
-Deployed environments:
-    Retrieve credentials from Azure Key Vault.
-
-Responsibilities:
-    - Authenticate with Azure Key Vault
-    - Retrieve secrets with retry/backoff
-    - Load environment-specific application secrets
-    - Close Azure clients after use
-"""
-
+import asyncio
 import logging
+import os
+import time
+
 from pydantic import BaseModel, SecretStr
 
 from azure.identity.aio import DefaultAzureCredential
 from azure.keyvault.secrets.aio import SecretClient
-
 from azure.core.exceptions import (
     ServiceRequestError,
     ServiceResponseError,
@@ -39,32 +25,71 @@ from app.core.config import get_settings, get_local_secrets
 
 logger = logging.getLogger(__name__)
 
-class AppSecrets(BaseModel):
-    """
-    Common secret structure for all environments.
-    """
+SECRET_CACHE_TTL_SECONDS = int(
+    os.getenv("SECRET_CACHE_TTL_SECONDS", "3600")
+)
 
+
+# Secrets required for the application's core services.
+CORE_SECRET_FIELDS = frozenset({
+    "postgres_url",
+    "redis_host",
+    "redis_port",
+    "pinecone_api_key",
+    "applicationinsights_connection_string",
+    "foundry_openai_api_key",
+    "foundry_openai_secondary_api_key",
+})
+
+
+SECRET_NAMES = {
+    "postgres_url": "postgres-url",
+    "redis_host": "redis-host",
+    "redis_port": "redis-port",
+    "pinecone_api_key": "pinecone-api-key",
+    "applicationinsights_connection_string":
+        "applicationinsights-connection-string",
+    "marketing_api_key": "marketing-api-key",
+    "foundry_openai_api_key": "foundry-openai-api-key",
+    "foundry_openai_secondary_api_key":
+        "foundry-openai-secondary-api-key",
+    "inventory_client_id": "inventory-client-id",
+    "inventory_client_secret": "inventory-client-secret",
+    "inventory_test_cookie": "inventory-test-cookie",
+    "currency_api_cookie": "currency-api-cookie",
+    "osf_portfolio_api_key": "osf-portfolio-api-key",
+    "google_maps_api_key": "google-maps-api-key",
+    "how_to_videos_api_key": "how-to-videos-api-key",
+}
+
+
+# Stored only in application process memory.
+_secret_cache: dict[str, tuple[str, float]] = {}
+_secret_locks: dict[str, asyncio.Lock] = {}
+
+
+class AppSecrets(BaseModel):
     postgres_url: SecretStr
     redis_host: str
     redis_port: int
     pinecone_api_key: SecretStr
     applicationinsights_connection_string: SecretStr
-    marketing_api_key: SecretStr
+
     foundry_openai_api_key: SecretStr
     foundry_openai_secondary_api_key: SecretStr
-    inventory_client_id: SecretStr
-    inventory_client_secret: SecretStr
-    inventory_test_cookie: SecretStr
-    currency_api_cookie: SecretStr
-    osf_portfolio_api_key: SecretStr
-    google_maps_api_key: SecretStr
-    how_to_videos_api_key: SecretStr
+
+    # Feature-specific secrets are optional until needed.
+    marketing_api_key: SecretStr = SecretStr("")
+    inventory_client_id: SecretStr = SecretStr("")
+    inventory_client_secret: SecretStr = SecretStr("")
+    inventory_test_cookie: SecretStr = SecretStr("")
+    currency_api_cookie: SecretStr = SecretStr("")
+    osf_portfolio_api_key: SecretStr = SecretStr("")
+    google_maps_api_key: SecretStr = SecretStr("")
+    how_to_videos_api_key: SecretStr = SecretStr("")
 
 
 def is_retryable_error(exc: BaseException) -> bool:
-    """
-    Retry temporary network and Azure service failures.
-    """
 
     if isinstance(
         exc,
@@ -79,11 +104,8 @@ def is_retryable_error(exc: BaseException) -> bool:
 
     return False
 
+
 class KeyVaultService:
-    """
-    Handles authentication and secret retrieval
-    from Azure Key Vault.
-    """
 
     def __init__(self):
 
@@ -95,7 +117,6 @@ class KeyVaultService:
             )
 
         self.settings = settings
-
         self.credential = DefaultAzureCredential()
 
         self.client = SecretClient(
@@ -104,10 +125,7 @@ class KeyVaultService:
             retry_total=0,
         )
 
-    async def get_secret(self, secret_name: str) -> str:
-        """
-        Retrieve a secret with retry and exponential backoff.
-        """
+    async def _fetch_secret(self, secret_name: str) -> str:
 
         try:
             async for attempt in AsyncRetrying(
@@ -125,7 +143,6 @@ class KeyVaultService:
                 reraise=True,
             ):
                 with attempt:
-
                     secret = await self.client.get_secret(
                         secret_name
                     )
@@ -139,127 +156,159 @@ class KeyVaultService:
 
         except Exception:
             logger.exception(
-                "Failed to retrieve Key Vault secret '%s'",
+                "KEY_VAULT_FETCH_FAILED | secret=%s",
                 secret_name,
             )
             raise
 
-    async def close(self):
-        """
-        Close Azure SDK resources.
-        """
+    async def get_secret(self, secret_name: str) -> str:
 
+        cache_key = (
+            f"{self.settings.key_vault_url}:{secret_name}"
+        )
+
+        cached = _secret_cache.get(cache_key)
+
+        if cached and time.monotonic() < cached[1]:
+            logger.debug(
+                "KEY_VAULT_CACHE_HIT | secret=%s",
+                secret_name,
+            )
+            return cached[0]
+
+        lock = _secret_locks.setdefault(
+            cache_key,
+            asyncio.Lock(),
+        )
+
+        async with lock:
+            cached = _secret_cache.get(cache_key)
+
+            if cached and time.monotonic() < cached[1]:
+                return cached[0]
+
+            started = time.perf_counter()
+
+            value = await self._fetch_secret(secret_name)
+
+            if SECRET_CACHE_TTL_SECONDS > 0:
+                _secret_cache[cache_key] = (
+                    value,
+                    time.monotonic()
+                    + SECRET_CACHE_TTL_SECONDS,
+                )
+
+            logger.info(
+                "KEY_VAULT_CACHE_REFRESH | "
+                "secret=%s | latency_ms=%.2f",
+                secret_name,
+                (time.perf_counter() - started) * 1000,
+            )
+
+            return value
+
+    async def close(self):
         await self.client.close()
         await self.credential.close()
 
 
-async def load_application_secrets() -> AppSecrets:
+async def load_application_secrets(
+    *,
+    feature_fields: set[str] | None = None,
+) -> AppSecrets:
     """
-    Load required application secrets.
+    feature_fields=None:
+        Load all secrets (backward compatible).
 
-    LOCAL:
-        Read from .env using LocalSecrets.
+    feature_fields=set():
+        Load core secrets only.
 
-    DEVELOPMENT / UAT / PRODUCTION:
-        Read from Azure Key Vault.
-
-    Returns:
-        AppSecrets: Validated application credentials.
+    feature_fields={"inventory_client_id", ...}:
+        Load core secrets + selected feature secrets.
     """
 
     settings = get_settings()
 
-    # Local development
-    if settings.environment == "local":
+    if feature_fields is None:
+        required_fields = set(SECRET_NAMES)
+    else:
+        unknown = set(feature_fields) - set(SECRET_NAMES)
 
-        logger.info(
-            "Loading application secrets from local environment"
+        if unknown:
+            raise ValueError(
+                f"Unknown secret fields: {sorted(unknown)}"
+            )
+
+        required_fields = (
+            set(CORE_SECRET_FIELDS) | set(feature_fields)
         )
 
+    # Preserve deterministic field order.
+    fields = [
+        field
+        for field in SECRET_NAMES
+        if field in required_fields
+    ]
+
+    if settings.environment == "local":
         local = get_local_secrets()
 
-        return AppSecrets(
-            postgres_url=local.postgres_url,
-            redis_host=local.redis_host,
-            redis_port=local.redis_port,
-            pinecone_api_key=local.pinecone_api_key,
-            applicationinsights_connection_string=local.applicationinsights_connection_string,
-            marketing_api_key=local.marketing_api_key,
-            foundry_openai_api_key=local.foundry_openai_api_key,
-            foundry_openai_secondary_api_key=local.foundry_openai_secondary_api_key,
-            inventory_client_id=local.inventory_client_id,
-            inventory_client_secret=local.inventory_client_secret,
-            inventory_test_cookie=local.inventory_test_cookie,
-            currency_api_cookie=local.currency_api_cookie,
-            osf_portfolio_api_key=local.osf_portfolio_api_key,
-            google_maps_api_key=local.google_maps_api_key,
-            how_to_videos_api_key=SecretStr(
-                local.how_to_videos_api_key
-            ),
-        )
-    
-    # Deployed environments
-    logger.info(
-        "Loading application secrets from Azure Key Vault"
+        values = {
+            field: getattr(local, field)
+            for field in fields
+        }
+
+        return AppSecrets.model_validate(values)
+
+    vault_url = settings.key_vault_url
+
+    if not vault_url:
+        raise ValueError("KEY_VAULT_URL is not configured")
+
+    # Avoid even constructing Azure SDK clients
+    # when all required secrets are already cached.
+    now = time.monotonic()
+
+    all_cached = all(
+        (cached := _secret_cache.get(
+            f"{vault_url}:{SECRET_NAMES[field]}"
+        )) is not None
+        and now < cached[1]
+        for field in fields
     )
 
-    keyvault = KeyVaultService()
+    if all_cached:
+        values = {
+            field: _secret_cache[
+                f"{vault_url}:{SECRET_NAMES[field]}"
+            ][0]
+            for field in fields
+        }
 
-    try:
-        return AppSecrets(
-            postgres_url=await keyvault.get_secret(
-                "postgres-url"
-            ),
-            redis_host=await keyvault.get_secret(
-                "redis-host"
-            ),
-            redis_port=int(
-                await keyvault.get_secret("redis-port")
-            ),
-            pinecone_api_key=await keyvault.get_secret(
-                "pinecone-api-key"
-            ),
-            applicationinsights_connection_string=(
-                await keyvault.get_secret(
-                    "applicationinsights-connection-string"
-                )
-            ),
-            marketing_api_key=SecretStr(
-                await keyvault.get_secret("marketing-api-key")
-            ),
-            foundry_openai_api_key=SecretStr(
-                await keyvault.get_secret("foundry-openai-api-key")
-            ),
-            foundry_openai_secondary_api_key=SecretStr(
-                await keyvault.get_secret(
-                    "foundry-openai-secondary-api-key"
-                )
-            ),
-            inventory_client_id=await keyvault.get_secret(
-                "inventory-client-id"
-            ),
-
-            inventory_client_secret=await keyvault.get_secret(
-                "inventory-client-secret"
-            ),
-
-            inventory_test_cookie=await keyvault.get_secret(
-                "inventory-test-cookie"
-            ),
-
-            currency_api_cookie=await keyvault.get_secret(
-                "currency-api-cookie"
-            ),
-            osf_portfolio_api_key=SecretStr(
-                await keyvault.get_secret("osf-portfolio-api-key")
-            ),
-            google_maps_api_key=SecretStr(
-                await keyvault.get_secret("google-maps-api-key")
-            ),
-            how_to_videos_api_key=SecretStr(
-                await keyvault.get_secret("how-to-videos-api-key")
-            ),
+        logger.debug(
+            "APPLICATION_SECRETS_MEMORY_CACHE_HIT"
         )
-    
-    finally:
-        await keyvault.close()
+
+    else:
+        vault = KeyVaultService()
+
+        try:
+            # Concurrent fetching. Each secret has its own lock.
+            results = await asyncio.gather(
+                *[
+                    vault.get_secret(SECRET_NAMES[field])
+                    for field in fields
+                ],
+                return_exceptions=True,
+            )
+
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+
+            values = dict(zip(fields, results))
+
+        finally:
+            await vault.close()
+
+    return AppSecrets.model_validate(values)

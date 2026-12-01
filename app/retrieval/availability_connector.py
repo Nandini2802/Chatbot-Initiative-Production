@@ -54,7 +54,7 @@ class AvailabilityConnector:
         file_type: str,
         access_token: str,
         user_id: str,
-        listing_filters: dict[str, list[str]] | None = None,
+        listing_filters: dict[str, list[str] | str] | None = None,
     ) -> AvailabilityReport:
 
         if not access_token or not user_id:
@@ -79,7 +79,35 @@ class AvailabilityConnector:
                     "Unsupported availability filter."
                 )
 
-            for values in listing_filters.values():
+
+            for filter_key, values in listing_filters.items():
+
+                # Area filter accepts a string instead of a list.
+                if filter_key == "Total_Saleable_Area_In_Sq_Ft__c":
+
+                    if (
+                        not isinstance(values, str)
+                        or not values.strip()
+                    ):
+                        raise AvailabilityAPIError(
+                            "Invalid availability area filter."
+                        )
+
+                    allowed_prefixes = (
+                        "greater_then ",
+                        "less_then ",
+                        "range ",
+                        "exact ",
+                    )
+
+                    if not values.startswith(allowed_prefixes):
+                        raise AvailabilityAPIError(
+                            "Unsupported availability area filter format."
+                        )
+
+                    continue
+
+                # All other filters must remain lists of strings.
                 if (
                     not isinstance(values, list)
                     or not values
@@ -89,8 +117,9 @@ class AvailabilityConnector:
                     )
                 ):
                     raise AvailabilityAPIError(
-                        "Invalid availability filter values."
+                        f"Invalid availability filter values: {filter_key}"
                     )
+
 
             payload = {
                 "currency_code": currency,

@@ -456,6 +456,38 @@ class InventoryHandler:
                 get_unsupported_availability_filters(intent)
             )
 
+
+            # Ensure requested filters were successfully mapped
+            # before allowing a filtered availability download.
+
+            if getattr(intent, "series", None) is not None:
+                if not availability_filters.get("SERIES_VALUE"):
+                    unsupported_filters.append(
+                        "series_mapping_missing"
+                    )
+
+            if (
+                getattr(intent, "min_area_sqft", None) is not None
+                or getattr(intent, "max_area_sqft", None) is not None
+            ):
+                if not availability_filters.get(
+                    "Total_Saleable_Area_In_Sq_Ft__c"
+                ):
+                    unsupported_filters.append(
+                        "area_mapping_missing"
+                    )
+
+            if (
+                getattr(intent, "floor_number", None) is not None
+                or getattr(intent, "min_floor", None) is not None
+                or getattr(intent, "max_floor", None) is not None
+            ):
+                if not availability_filters.get("FloorNumber__c"):
+                    unsupported_filters.append(
+                        "floor_mapping_missing"
+                    )
+
+
             result.generation_context[
                 "listing_availability_context"
             ] = {

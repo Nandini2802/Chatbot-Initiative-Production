@@ -441,7 +441,9 @@ class ProjectInformationHandler:
             # Step 2: Generate Google Maps URL.
             # The paid Google API key is used inside
             # generate_map_url_from_coordinates().
-            secrets = await load_application_secrets()
+            secrets = await load_application_secrets(
+                feature_fields={"google_maps_api_key"}
+            )
 
             map_url = (
                 await generate_map_url_from_coordinates(

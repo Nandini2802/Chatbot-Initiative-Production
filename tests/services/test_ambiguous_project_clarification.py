@@ -24,7 +24,7 @@ SHAH = "SHAHRUKHZ BY DANUBE"
 SHAH_RES = "SHAHRUKHZ RESIDENCES BY DANUBE"
 ALLOWED = {SHAH, SHAH_RES, "GREENZ BY DANUBE", "OCEANZ BY DANUBE"}
 GENERIC = (
-    "Could you please provide a little more detail about your project"
+    "Could you please provide a little more detail about your project "
     "so I can help you with the right information?"
 )
 

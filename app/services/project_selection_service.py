@@ -309,7 +309,7 @@ def project_selection_question(
     )
 
     if allow_both:
-        reply_instruction += ", or 'Both'"
+        reply_instruction += "."
 
     return (
         "I found multiple matching projects. "

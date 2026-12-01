@@ -27,7 +27,9 @@ class OSFPortfolioConnector:
         if not url.startswith("https://"):
             raise ValueError("OSF Portfolio URL is invalid")
 
-        secrets = await load_application_secrets()
+        secrets = await load_application_secrets(
+            feature_fields={"osf_portfolio_api_key"}
+        )
         api_key = (
             secrets.osf_portfolio_api_key.get_secret_value()
         )

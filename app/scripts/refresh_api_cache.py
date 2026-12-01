@@ -44,6 +44,11 @@ async def refresh_marketing_cache(
 
     settings = get_settings()
 
+    if not secrets.marketing_api_key.get_secret_value():
+        secrets = await load_application_secrets(
+            feature_fields={"marketing_api_key"}
+        )
+
     marketing_client = MarketingAPIClient(
         api_key=(
             secrets.marketing_api_key.get_secret_value()
@@ -135,9 +140,12 @@ async def refresh_currency_cache(
     settings = get_settings()
 
 
-    if secrets is None:
-        raise ValueError(
-            "Application secrets are not initialized"
+    if (
+        secrets is None
+        or not secrets.currency_api_cookie.get_secret_value()
+    ):
+        secrets = await load_application_secrets(
+            feature_fields={"currency_api_cookie"}
         )
 
     currency_cookie = (
@@ -203,6 +211,11 @@ async def refresh_how_to_videos_cache(
 ) -> bool:
 
     settings = get_settings()
+
+    if not secrets.how_to_videos_api_key.get_secret_value():
+        secrets = await load_application_secrets(
+            feature_fields={"how_to_videos_api_key"}
+        )
 
     cache = APICacheService(
         redis_client=clients.redis

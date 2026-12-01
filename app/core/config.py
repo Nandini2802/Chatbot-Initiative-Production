@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     foundry_openai_timeout_seconds: float = 30.0
     generation_openai_model: str = ""
 
+    # PostgreSQL connection pool (per worker process).
+    # Keep (db_pool_size + db_max_overflow) x workers x instances
+    # below the server's max_connections.
+    db_pool_size: int = 100
+    db_max_overflow: int = 100
+    db_pool_timeout_seconds: float = 10.0
+    db_pool_recycle_seconds: int = 1800
+
     # Azure Key Vault
     key_vault_url: str | None = None
 
@@ -82,8 +90,8 @@ class Settings(BaseSettings):
 
     # Marketing API
     marketing_api_url: str = ""
-    marketing_cache_ttl_seconds: int = 172800
-    api_cache_refresh_hours: int = 12
+    marketing_cache_ttl_seconds: int = 25200
+    api_cache_refresh_hours: int = 6
     marketing_product_name: str = "Vendor"
     marketing_product_feature_name: str = "AMIRA"
 

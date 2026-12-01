@@ -11,11 +11,11 @@ logger = logging.getLogger(__name__)
 def create_cache_scheduler(clients, secrets):
     scheduler = AsyncIOScheduler(timezone="UTC")
 
-    # Marketing API: every 12 hours
+    # Marketing API: every 6 hours
     scheduler.add_job(
         refresh_marketing_cache,
         trigger="cron",
-        hour="0,12",
+        hour="0,6,12,18",
         minute=0,
         args=[clients, secrets],
         id="marketing_cache_refresh",
@@ -26,7 +26,7 @@ def create_cache_scheduler(clients, secrets):
     )
 
     logger.info(
-        "MARKETING_CACHE_SCHEDULE_CONFIGURED | every_12_hours"
+        "MARKETING_CACHE_SCHEDULE_CONFIGURED | every_6_hours"
     )
 
     # Currency Rate API: every 24 hours

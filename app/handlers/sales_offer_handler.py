@@ -261,7 +261,7 @@ class SalesOfferHandler:
 
         return self.reply(
             "Sure! Which unit would you like the sales offer for? "
-            "Please share the unit number, for example Unit 1203 "
+            "Please share the unit number, for example Unit 1203. "
             "You can type the unit name or ID "
             "from the listing.",
             html_blocks=[
@@ -362,7 +362,7 @@ class SalesOfferHandler:
         )
 
         return self.reply(
-            f"Your sales offer is almost ready! Please select your"
+            f"Your sales offer is almost ready! Please select your "
             f"preferred payment plan for unit {details.unitName}, "
             "or simply type the plan name(s) and send.",
             html_blocks=[

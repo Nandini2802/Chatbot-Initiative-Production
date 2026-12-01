@@ -84,6 +84,10 @@ class SessionService:
 
             await self.db.commit()
             await self.db.refresh(session)
+            # refresh() opens a new transaction; end it so the
+            # connection returns to the pool immediately instead of
+            # being held for the rest of the (streaming) request.
+            await self.db.commit()
 
             return session
 
@@ -145,6 +149,10 @@ class SessionService:
 
             await self.db.commit()
             await self.db.refresh(session)
+            # refresh() opens a new transaction; end it so the
+            # connection returns to the pool immediately instead of
+            # being held for the rest of the (streaming) request.
+            await self.db.commit()
 
             return session
 
@@ -284,6 +292,8 @@ class SessionService:
 
             await self.db.commit()
             await self.db.refresh(message)
+            # End the read transaction opened by refresh().
+            await self.db.commit()
 
             return message
 
@@ -424,6 +434,8 @@ class SessionService:
 
             await self.db.commit()
             await self.db.refresh(log)
+            # End the read transaction opened by refresh().
+            await self.db.commit()
 
             return log
 
@@ -659,6 +671,10 @@ class SessionService:
 
             await self.db.commit()
             await self.db.refresh(session)
+            # refresh() opens a new transaction; end it so the
+            # connection returns to the pool immediately instead of
+            # being held for the rest of the (streaming) request.
+            await self.db.commit()
 
             return session
 
