@@ -137,6 +137,7 @@ INDIVIDUAL_FILE_FOLDERS = {
 
 ALLOWED_FILE_HOSTS = {
     "d39mr55n259x6c.cloudfront.net",
+    "middleware.danubeproperties.com"
 }
 
 ALLOWED_ZIP_HOSTS = {
@@ -359,7 +360,7 @@ class MarketingService:
                         continue
 
                     url = safe_url(
-                        item.get("url"),
+                        item.get("download_url"),
                         ALLOWED_FILE_HOSTS,
                     )
 

@@ -19,6 +19,7 @@ class HTMLBlockEvent(BaseModel):
 
 class FollowupsEvent(BaseModel):
     chips: list[str] = Field(default_factory=list)
+    highlighted_chips: list[str] = Field(default_factory=list)
 
 
 class DoneEvent(BaseModel):

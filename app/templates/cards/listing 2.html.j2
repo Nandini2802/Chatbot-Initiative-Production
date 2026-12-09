@@ -50,45 +50,31 @@
   margin-left: auto;
   margin-right: auto;
  }
- .unit-table {
-  display: flex;
-  flex-direction: column;
-  background: #111;
-  border-radius: 10px;
-  overflow: hidden;
- }
- .unit-table__head {
-  display: flex;
-  gap: 5px;
-  padding: 10px;
-  color: #000;
-  line-height: 1.5;
+ /* Real table so header + body columns always line up, the header is one smooth
+    gradient bar (no per-cell banding), and the whole thing scrolls sideways when
+    values are long — no wrapping / row-height blowups on mobile. Columns size to
+    their content; min-widths keep every column comfortably wide. */
+ .unit-scroll { max-width: 100%; margin: 0 auto; overflow-x: auto; border-radius: 10px; }
+ .unit-table { width: 100%; border-collapse: collapse; background: #111; }
+ .unit-table thead tr {
   background: linear-gradient(100.45deg, #b87c01 0%, #d7ac50 21.26%, #dc9b15 100%);
  }
- .unit-table__head .col-title { font-weight: 500; font-size: 11px; }
- .unit-table__head .col-sub { font-weight: 400; font-size: 9px; }
- /* Flexible columns: scale together from mobile up to the capped desktop width,
-    so nothing stretches or crams. Property (1) and Area (2) carry the most weight. */
- .col-property { flex: 3 1 96px; min-width: 0; }
- .col-area  { flex: 1.3 1 60px; }
- .col-type  { flex: 1.5 1 64px; }
- .col-price { flex: 1 1 66px; }
-
- .unit-table__body { display: flex; flex-direction: column; padding: 0 10px; }
- .unit-row {
-  display: flex;
-  gap: 5px;
-  padding: 16px 0;
+ .unit-table th, .unit-table td { text-align: left; white-space: nowrap; vertical-align: top; }
+ .unit-table th { padding: 10px 14px; color: #000; line-height: 1.5; background: transparent; }
+ .col-title { display: block; font-weight: 500; font-size: 11px; }
+ .col-sub { display: block; font-weight: 400; font-size: 9px; }
+ .unit-table td {
+  padding: 16px 14px;
   border-bottom: 1px solid #000;
   color: #fff;
   font-weight: 400;
   font-size: 11px;
   line-height: 1.5;
  }
- /* Property/Type wrap at any point (long codes/names); Price stays on one line. */
- .unit-row .col-property { overflow-wrap: anywhere; }
- .unit-row .col-type { overflow-wrap: anywhere; }
- .unit-row .col-price { white-space: nowrap; }
+ .col-property { min-width: 160px; }
+ .col-area  { min-width: 90px; }
+ .col-type  { min-width: 160px; }
+ .col-price { min-width: 110px; }
  /* UNIT LISTING */
 
  /* PAGINATION — only shown when records exceed one page (20) */
@@ -128,20 +114,18 @@
 	</div>
 
 	<!-- UNITS LISTING -->
-	<div class="unit-table">
-		<div class="unit-table__head">
-			<p class="col-property col-title">Property</p>
-			<div class="col-area">
-				<p class="col-title">Area</p>
-				<p class="col-sub">(sqft)</p>
-			</div>
-			<p class="col-type col-title">Unit Type</p>
-			<div class="col-price">
-				<p class="col-title">Price</p>
-				<p class="col-sub">(AED)</p>
-			</div>
-		</div>
-		<div class="unit-table__body" id="unitRows"><!-- rows rendered by JS --></div>
+	<div class="unit-scroll">
+		<table class="unit-table">
+			<thead>
+				<tr>
+					<th class="col-property"><span class="col-title">Property</span></th>
+					<th class="col-area"><span class="col-title">Area</span><span class="col-sub">(sqft)</span></th>
+					<th class="col-type"><span class="col-title">Unit Type</span></th>
+					<th class="col-price"><span class="col-title">Price</span><span class="col-sub">(AED)</span></th>
+				</tr>
+			</thead>
+			<tbody id="unitRows"><!-- rows rendered by JS --></tbody>
+		</table>
 	</div>
 	<div class="unit-pagination" id="unitPagination"></div>
 	<!-- UNITS LISTING /. -->
@@ -174,11 +158,11 @@
 			rowsEl.textContent = '';
 
 			slice.forEach(function (u) {
-				var row = document.createElement('div');
+				var row = document.createElement('tr');
 				row.className = 'unit-row';
 
 				function addCell(className, value) {
-					var cell = document.createElement('div');
+					var cell = document.createElement('td');
 					cell.className = className;
 					cell.textContent = value == null ? 'N/A' : String(value);
 					row.appendChild(cell);
