@@ -5,6 +5,7 @@ Pydantic schemas for chatbot session APIs.
 
 from datetime import datetime
 from uuid import UUID
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -85,3 +86,28 @@ class QueryLogResponse(BaseModel):
     status: str
     latency_ms: int | None
     created_at: datetime
+
+
+class CreateNewSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    source: Literal["mobile_app", "web_app"]
+
+    title: str | None = Field(
+        default=None,
+        max_length=255,
+    )
+
+
+class CreateNewSessionResponse(BaseModel):
+    session_id: UUID
+    status: str
+    requires_confirmation: bool = False
+    last_activity_at: datetime
+    messages: list[MessageResponse] = Field(default_factory=list)
+    has_more: bool = False

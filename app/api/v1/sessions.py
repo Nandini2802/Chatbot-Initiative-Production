@@ -74,6 +74,54 @@ async def create_session(
     return session
 
 
+# Create New Chat Session
+
+@router.post(
+    "/new",
+    response_model=CreateNewSessionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_new_chat_session(
+    payload: CreateNewSessionRequest,
+    user_id: CurrentUser,
+    service: Service,
+):
+    """
+    Create a new chat session without waiting
+    for the 30-minute inactivity timeout.
+
+    Existing sessions and conversation history
+    remain unchanged.
+    """
+
+    if not user_id.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="User ID cannot be blank",
+        )
+
+    if not payload.role.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Role cannot be blank",
+        )
+
+    session = await service.create_session(
+        user_id=user_id.strip(),
+        user_role=payload.role.strip(),
+        source=payload.source,
+        title=payload.title,
+    )
+
+    return CreateNewSessionResponse(
+        session_id=session.id,
+        status=session.status,
+        requires_confirmation=False,
+        last_activity_at=session.last_activity_at,
+        messages=[],
+        has_more=False,
+    )
+
 # 2. List User Sessions
 
 @router.get(
@@ -153,7 +201,7 @@ async def get_latest_session(
     )
 
 
-# 8. Get Full Conversation History
+# 4. Get Full Conversation History
 
 @router.get(
     "/{session_id}/history",
@@ -206,7 +254,7 @@ async def get_session_history_api(
         )
 
 
-# 4. Get Session Details
+# 5. Get Session Details
 
 @router.get(
     "/{session_id}",
@@ -248,7 +296,7 @@ async def get_session(
         )
 
 
-# 5. Update Session Title
+# 6. Update Session Title
 
 @router.patch(
     "/{session_id}",
@@ -277,7 +325,7 @@ async def update_session(
             detail="Session not found",
         )
 
-# 6. Delete Session
+# 7. Delete Session
 
 @router.delete(
     "/{session_id}",
@@ -308,7 +356,7 @@ async def delete_session(
             detail="Session not found",
         )
 
-# 7. Get Conversation Messages
+# 8. Get Conversation Messages
 
 @router.get(
     "/{session_id}/messages",
@@ -342,7 +390,7 @@ async def get_messages(
         )
 
 
-# 8. Get Recent Conversation Context
+# 9. Get Recent Conversation Context
 
 @router.get(
     "/{session_id}/context",
@@ -378,7 +426,7 @@ async def get_recent_context(
         )
 
 
-# 9. Resume Existing Conversation
+# 10. Resume Existing Conversation
 
 @router.post(
     "/{session_id}/resume",

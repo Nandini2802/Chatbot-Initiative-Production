@@ -13,6 +13,7 @@
 
 from functools import lru_cache
 from typing import Literal
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,20 +34,36 @@ class Settings(BaseSettings):
     environment: Literal["local", "development", "uat", "production"]
     debug: bool = False
 
-    # Microsoft Foundry
+    # Azure Microsoft Foundry
     foundry_openai_base_url: str = ""
     foundry_openai_secondary_base_url: str = ""
     foundry_openai_model: str = "gpt-5.4"
     foundry_openai_timeout_seconds: float = 30.0
     generation_openai_model: str = ""
 
-    # PostgreSQL connection pool (per worker process).
+    # Azure PostgreSQL connection pool (per worker process).
     # Keep (db_pool_size + db_max_overflow) x workers x instances
     # below the server's max_connections.
     db_pool_size: int = 100
     db_max_overflow: int = 100
     db_pool_timeout_seconds: float = 10.0
     db_pool_recycle_seconds: int = 1800
+
+    # Azure PostgreSQL Data Retention
+    data_retention_enabled: bool = False
+
+    data_retention_days: int = Field(
+        default=90,
+        ge=1,
+        le=36500,
+    )
+
+    data_cleanup_interval_seconds: int = Field(
+        default=86400,
+        ge=60,
+    )
+
+    data_retention_dry_run: bool = True
 
     # Azure Key Vault
     key_vault_url: str | None = None

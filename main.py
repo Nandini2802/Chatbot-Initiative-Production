@@ -33,6 +33,11 @@ from app.middleware.exception_handlers import validation_exception_handler
 from app.services.walkthrough_access_service import WalkthroughEngine
 from app.observability.logger import setup_logging, audit_event
 from app.core.service_health_monitor import check_all_services
+from app.core.config import settings
+
+from app.scripts.data_retention_cleanup import (
+    run_data_retention_cleanup,
+)
 
 
 from opentelemetry import trace
@@ -50,6 +55,7 @@ async def lifespan(app: FastAPI):
 
     scheduler = None
     clients = None
+    data_retention_task = None
     
     try:
         # Step 1: Load centralized application secrets
@@ -303,6 +309,28 @@ async def lifespan(app: FastAPI):
         app.state.walkthrough_engine = WalkthroughEngine(
             directory=walkthrough_path
         )
+
+        # Start PostgreSQL data retention cleanup.
+
+        if settings.data_retention_enabled:
+
+            data_retention_task = asyncio.create_task(
+                run_data_retention_cleanup(
+                    engine=clients.postgres,
+                ),
+                name="postgres_data_retention_cleanup",
+            )
+
+            logger.info(
+                "DATA_RETENTION_BACKGROUND_TASK_STARTED"
+            )
+
+        else:
+
+            logger.info(
+                "DATA_RETENTION_BACKGROUND_TASK_DISABLED"
+            )
+
         # Step 8: Application starts serving requests
 
         yield
@@ -335,6 +363,22 @@ async def lifespan(app: FastAPI):
         raise
 
     finally:
+        if data_retention_task is not None:
+
+            data_retention_task.cancel()
+
+            try:
+                await data_retention_task
+
+            except asyncio.CancelledError:
+                pass
+
+            except Exception:
+
+                logger.exception(
+                    "DATA_RETENTION_TASK_SHUTDOWN_FAILED"
+                )
+        
         if scheduler is not None and scheduler.running:
             scheduler.shutdown(wait=False)
 
